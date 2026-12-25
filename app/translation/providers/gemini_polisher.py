@@ -5,6 +5,7 @@ from openai import OpenAI
 
 from ..errors import TranslationConfigError, TranslationProviderError, TranslationValidationError
 from ..prompt_builder import build_translation_messages
+from ..prompt_loader import load_prompt
 from ..srt_utils import parse_numbered_line_items, validate_texts
 
 
@@ -45,6 +46,9 @@ class OpenAICompatiblePolisherProvider:
             "max_tokens": max(2048 if is_gemini else 1024, int(max_tokens or 4096)),
             "timeout": timeout,
         }
+
+        if self.provider_id == "memora":
+            return kwargs
 
         if is_gemini:
             # Gemini 2.5/3.x models:
@@ -103,7 +107,7 @@ class OpenAICompatiblePolisherProvider:
                 if not text:
                     raise Exception("Empty response text")
 
-                numbered_items = parse_numbered_line_items(text)
+                numbered_items = parse_numbered_line_items(text, strict=self.provider_id == "memora" and translated_texts is None)
                 expected = len(source_texts)
                 expected_ids = list(range(1, expected + 1))
                 actual_ids = [number for number, _line in numbered_items]
@@ -133,10 +137,14 @@ class OpenAICompatiblePolisherProvider:
     def _build_messages(
         self, source_texts, translated_texts, src_lang, target_lang, style_instruction
     ) -> tuple[str, str]:
-        return build_translation_messages(
+        direct_memora = self.provider_id == "memora" and translated_texts is None
+        system_msg, user_msg = build_translation_messages(
             source_texts=source_texts,
             translated_texts=translated_texts,
             src_lang=src_lang,
-            target_lang=target_lang,
+            target_lang="vi" if direct_memora else target_lang,
             style_instruction=style_instruction,
         )
+        if direct_memora:
+            system_msg += "\n\n" + load_prompt("memora_translation.instruction.md")
+        return system_msg, user_msg

@@ -450,6 +450,17 @@
         "local",
         "piper"
       ]
+    },
+    {
+      "id": "vieneu-haidang",
+      "name": "Hải Đăng (VieNeu Turbo)",
+      "provider": "vieneu",
+      "provider_voice": "Hải Đăng",
+      "language": "vi",
+      "gender": "male",
+      "tier": "free",
+      "enabled": true,
+      "tags": ["local", "vieneu"]
     }
   ]
 }

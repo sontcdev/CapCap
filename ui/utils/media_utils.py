@@ -383,6 +383,17 @@ def browse_video(gui):
     gui.current_project_state = gui.ensure_current_project()
     gui.load_project_context(gui.current_project_state)
 
+    if not gui.current_segments and file_path:
+        v_dir = os.path.dirname(os.path.abspath(file_path))
+        base = os.path.splitext(os.path.basename(file_path))[0]
+        for candidate in (f"{base}_original.srt", f"{base}.srt", "original.srt"):
+            c_path = os.path.join(v_dir, candidate)
+            if os.path.isfile(c_path):
+                if hasattr(gui, "import_original_srt"):
+                    gui.import_original_srt(file_path=c_path, show_message=False)
+                    gui.log(f"[Media] Auto-detected original transcript: {candidate}")
+                break
+
     try:
         gui.media_player.pause()
     except Exception:

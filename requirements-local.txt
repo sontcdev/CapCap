@@ -10,6 +10,7 @@ faster-whisper
 ctranslate2>=4.6.3,<5
 vietnormalizer
 piper-tts
+vieneu==3.8.5
 onnxruntime-gpu
 scipy
 openai

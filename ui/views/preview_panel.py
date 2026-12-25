@@ -1290,6 +1290,10 @@ def build_preview_panel(gui):
     # enablement, and existing signal wiring are unchanged.
     inspector_voice_actions_row = QHBoxLayout()
     inspector_voice_actions_row.setSpacing(8)
+    gui.import_original_btn = QPushButton("Import Transcript")
+    gui.import_original_btn.setToolTip("Import original transcript (.srt)")
+    gui.import_original_btn.clicked.connect(gui.import_original_srt)
+    inspector_voice_actions_row.addWidget(gui.import_original_btn)
     inspector_voice_actions_row.addWidget(gui.import_translation_btn)
     inspector_voice_actions_row.addWidget(gui.audio_inspector_regenerate_voice_btn)
     inspector_voice_actions_row.addStretch(1)

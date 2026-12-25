@@ -173,6 +173,7 @@ class ProjectService:
         enable_polish: bool = True,
         optimize_subtitles: bool = False,
         style_instruction: str = "",
+        srt_content: str | None = None,
     ) -> str:
         payload = {
             # Translation behavior includes the contextual-reasoning prompt.
@@ -193,6 +194,12 @@ class ProjectService:
                 for seg in list(source_segments or [])
             ],
         }
+        if enable_polish and (os.getenv("OPENAI_PROVIDER") or "").strip().lower() == "memora":
+            payload["memora"] = {
+                "source_srt": (srt_content or "").strip(),
+                "model": os.getenv("MEMORA_MODEL", ""),
+                "base_url": os.getenv("MEMORA_BASE_URL", ""),
+            }
         return self._hash_payload(payload)
 
     def build_voice_signature(

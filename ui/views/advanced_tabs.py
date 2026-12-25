@@ -140,7 +140,6 @@ def _build_hidden_runtime_widgets(gui):
     gui.vocal_sep_btn = QPushButton("Separate Voice and Background", gui)
     gui.transcribe_btn = QPushButton("Create Original Subtitle", gui)
     gui.import_original_srt_btn = QPushButton("Import Original Subtitle", gui)
-    gui.import_original_srt_btn.hide()
     gui.translate_btn = QPushButton("Translate to Vietnamese", gui)
 
     gui.bg_music_edit = QLineEdit(gui)

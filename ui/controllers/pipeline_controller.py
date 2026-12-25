@@ -217,8 +217,19 @@ class PipelineController:
         self._stop_prepare_status_polling()
         self._mark_running_project_steps_stopped()
         self._stop_local_worker_server()
+        if hasattr(self.gui, "translation_thread") and self.gui.translation_thread and self.gui.translation_thread.isRunning():
+            try:
+                self.gui.translation_thread.terminate()
+            except Exception:
+                pass
+        if hasattr(self.gui, "voice_thread") and self.gui.voice_thread and self.gui.voice_thread.isRunning():
+            try:
+                self.gui.voice_thread.terminate()
+            except Exception:
+                pass
         if self.progress_dialog:
             self.progress_dialog.fail_step("ai_process")
+            self.progress_dialog.fail_step("voiceover")
             self.progress_dialog.footer.setText("Pipeline stopped.")
             self.progress_dialog.footer.setStyleSheet("color: #FFB86B; font-weight: bold; font-size: 14px; margin-top: 15px;")
             self.progress_dialog.stop_btn.setEnabled(False)
@@ -229,7 +240,7 @@ class PipelineController:
         self.gui.progress_bar.setRange(0, 100)
         self.gui.progress_bar.setValue(0)
         self.gui.refresh_ui_state()
-        self.gui.log("[Pipeline] Stop requested. Local worker process killed.")
+        self.gui.log("[Pipeline] Stop requested. Local worker process and pipeline operations killed.")
 
     
     def _whisper_model_cached(self, model_name: str) -> bool:
@@ -292,21 +303,14 @@ class PipelineController:
         self.progress_dialog.stop_requested.connect(self._on_pipeline_stop)
         if hasattr(self.gui, "_register_progress_dialog"):
             self.gui._register_progress_dialog(self.progress_dialog)
-        from runtime_profile import is_remote_profile
-        if is_remote_profile():
-            # Backend runs separate + transcribe + translate in one batch.
-            # Cleaner voice (separation) is handled inside the batch silently.
-            self.progress_dialog.add_step("ai_process", "Subtitle Processing (AI)")
-        else:
-            self.progress_dialog.add_step("ai_process", "Subtitle Processing (AI)")
+        self.progress_dialog.add_step("ai_process", "Translating Subtitles (AI)")
         self.progress_dialog.add_step("voiceover", "Synthesizing AI Voiceover")
         self.progress_dialog.add_step("preview", "Preparing Video Preview")
         self.progress_dialog.show()
 
-    def run_all_pipeline(self, video_path=None, requires_separation=None, target_stage="full"):
-        """Entry point for the full generation process."""
+    def _run_legacy_asr_pipeline(self, video_path=None, requires_separation=None, target_stage="transcript"):
+        """Legacy ASR prepare workflow for extracting audio and transcribing from video."""
         if video_path is None:
-            # Fallback to the UI field if not provided
             video_path = getattr(self.gui, "video_path_edit", None)
             if video_path:
                 video_path = video_path.text().strip()
@@ -317,26 +321,22 @@ class PipelineController:
             QMessageBox.warning(self.gui, "Error", "Please select a video file first.")
             return
 
-        # Determine if we need vocal separation based on UI settings
         if requires_separation is None:
             requires_separation = (self.gui.get_audio_handling_mode() == "clean")
 
-        # Initialize state
         self.prepare_run_id += 1
         prepare_run_id = self.prepare_run_id
         self.gui._pipeline_active = True
         self.gui._pipeline_step = "prepare"
-        self.target_stage = str(target_stage or "full").strip().lower()
-        
-        # UI Feedback
+        self.target_stage = str(target_stage or "transcript").strip().lower()
+
         if hasattr(self.gui, "run_all_btn"):
             self.gui.run_all_btn.setEnabled(False)
             self.gui.run_all_btn.setText("Processing...")
-            
+
         self._setup_progress_dialog(includes_separation=requires_separation)
         self.progress_dialog.start_step("ai_process")
 
-        # Start the background worker
         self.gui.log(f"[Pipeline] Starting prepare workflow for: {video_path}")
         try:
             self.active_processing_device = (
@@ -352,13 +352,8 @@ class PipelineController:
             return
         self._start_prepare_status_polling()
         transcription_engine = self.gui.get_transcription_engine()
-        # Transcript-only is a true stop point: PrepareWorkflow still
-        # extracts audio and transcribes, but does not call translation.
         skip_translation = self.gui.is_skip_translation() or self.target_stage == "transcript"
         output_mode = self.gui.get_output_mode_key()
-        # Prefetch voice audio only when Full Pipeline will immediately
-        # continue into TTS. A Run to Translate stop point must not spend
-        # resources creating cache entries the user may never need.
         prefetch_tts = self.target_stage == "full" and output_mode in ("voice", "both")
         self.gui.prepare_workflow_thread = PrepareWorkflowWorker(
             self.gui.workspace_root,
@@ -381,8 +376,7 @@ class PipelineController:
             remote_api_token=self.local_worker_api_token,
             force_remote_api=True,
         )
-        
-        # Connect signals
+
         self.gui.prepare_workflow_thread.step_started.connect(self._on_prepare_step_started)
         self.gui.prepare_workflow_thread.finished.connect(
             lambda project_state_path, error, run_id=prepare_run_id: self.on_prepare_workflow_finished(
@@ -392,6 +386,104 @@ class PipelineController:
             )
         )
         self.gui.prepare_workflow_thread.start()
+
+    def run_all_pipeline(self, video_path=None, requires_separation=None, target_stage="full", transcript_path=None):
+        """Entry point for the full generation process.
+        Workflow: Nhập file transcript -> Dịch (Translate) -> Tự chạy luôn TTS (Voiceover) -> Preview.
+        """
+        if video_path is None:
+            # Fallback to the UI field if not provided
+            video_path = getattr(self.gui, "video_path_edit", None)
+            if video_path:
+                video_path = video_path.text().strip()
+            else:
+                video_path = getattr(self.gui, "last_video_path", "")
+
+        if not video_path or not os.path.exists(video_path):
+            QMessageBox.warning(self.gui, "Error", "Please select a video file first.")
+            return
+
+        self.target_stage = str(target_stage or "full").strip().lower()
+
+        # If explicitly targeting ASR transcript only from step-by-step menu:
+        if self.target_stage == "transcript":
+            self._run_legacy_asr_pipeline(video_path=video_path, requires_separation=requires_separation, target_stage="transcript")
+            return
+
+        # STEP 1: Nhập file transcript
+        has_transcript = bool(self.gui.current_segments or self.gui.transcript_text.toPlainText().strip())
+
+        if transcript_path:
+            success = self.gui.import_original_srt(file_path=transcript_path)
+            if not success:
+                return
+        elif has_transcript:
+            msg_box = QMessageBox(self.gui)
+            msg_box.setWindowTitle("Transcript Input")
+            msg_box.setText(
+                f"A transcript with {len(self.gui.current_segments)} segments is currently loaded.\n\n"
+                "Would you like to use this transcript for translation and TTS, or choose another transcript file?"
+            )
+            msg_box.setIcon(QMessageBox.Question)
+            btn_use_current = msg_box.addButton("Use Current Transcript", QMessageBox.AcceptRole)
+            btn_choose_new = msg_box.addButton("Choose Another File…", QMessageBox.ActionRole)
+            btn_cancel = msg_box.addButton("Cancel", QMessageBox.RejectRole)
+            msg_box.setDefaultButton(btn_use_current)
+            msg_box.exec()
+
+            clicked = msg_box.clickedButton()
+            if clicked == btn_cancel:
+                self.gui.log("[Pipeline] Full pipeline cancelled by user.")
+                return
+            elif clicked == btn_choose_new:
+                success = self.gui.import_original_srt()
+                if not success:
+                    self.gui.log("[Pipeline] Full pipeline cancelled: No transcript file selected.")
+                    return
+        else:
+            success = self.gui.import_original_srt()
+            if not success:
+                self.gui.log("[Pipeline] Full pipeline cancelled: No transcript file selected.")
+                return
+
+        srt_source = self.gui.transcript_text.toPlainText().strip()
+        if not srt_source:
+            if self.gui.current_segments:
+                srt_source = self.gui.format_to_srt(self.gui.current_segments)
+                self.gui.transcript_text.setText(srt_source)
+
+        if not srt_source:
+            QMessageBox.warning(self.gui, "Error", "No transcript text available to translate.")
+            return
+
+        # STEP 2: Dịch (Translate)
+        self.prepare_run_id += 1
+        self.gui._pipeline_active = True
+        self.gui._pipeline_step = "translation"
+
+        if hasattr(self.gui, "run_all_btn"):
+            self.gui.run_all_btn.setEnabled(False)
+            self.gui.run_all_btn.setText("Processing...")
+
+        self._setup_progress_dialog(includes_separation=False)
+        if self.progress_dialog:
+            self.progress_dialog.start_step("ai_process")
+            self.progress_dialog.footer.setText("Translating subtitles with AI...")
+        self.gui.progress_bar.setValue(30)
+        self.gui.update_project_step("translate_raw", "running")
+
+        self.gui.log("[Pipeline] Full Pipeline started: Translate -> Auto TTS -> Preview")
+
+        from worker_adapters import TranslationWorker
+        src_lang = self.gui.get_source_language_code()
+        target_lang = self.gui.get_target_language_code()
+        enable_polish = bool(self.gui.is_ai_polish_enabled())
+
+        self.gui.translation_thread = TranslationWorker(
+            srt_source, None, src_lang, target_lang, enable_polish
+        )
+        self.gui.translation_thread.finished.connect(self.gui.on_translation_finished)
+        self.gui.translation_thread.start()
 
     def _on_prepare_step_started(self, step_id, message=""):
         # The Prepare workflow runs in a separate local process, so mirror
@@ -498,6 +590,8 @@ class PipelineController:
             
         if self.progress_dialog:
             self.progress_dialog.finish_step(completed_step)
+            if completed_step == "translation":
+                self.progress_dialog.finish_step("ai_process")
 
         mode = self.gui.get_output_mode_key()
         
@@ -514,6 +608,7 @@ class PipelineController:
             self.gui._pipeline_step = "voiceover"
             if self.progress_dialog and self.progress_dialog.isVisible():
                 self.progress_dialog.start_step("voiceover")
+                self.progress_dialog.footer.setText("Synthesizing AI Voiceover...")
             self.gui.run_voiceover()
             
         elif completed_step == "voiceover":
@@ -526,6 +621,7 @@ class PipelineController:
             self.gui._pipeline_step = "preview"
             if self.progress_dialog and self.progress_dialog.isVisible():
                 self.progress_dialog.start_step("preview")
+                self.progress_dialog.footer.setText("Preparing Video Preview...")
             try:
                 self.gui.log("[Pipeline] Voiceover complete. Preparing video preview.")
                 self.gui.preview_video()

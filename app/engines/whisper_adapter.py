@@ -3,9 +3,9 @@ from services.gpu_stage_scheduler import GPUStageScheduler
 
 
 class WhisperAdapter:
-    def transcribe(self, audio_path: str, model_path: str, *, language: str = "auto", task: str = "transcribe"):
+    def transcribe(self, audio_path: str, model_path: str, *, language: str = "auto", task: str = "transcribe", vad_filter: bool = True):
         with GPUStageScheduler.stage("whisper"):
-            return transcribe_audio(audio_path, model_path, language=language, task=task)
+            return transcribe_audio(audio_path, model_path, language=language, task=task, vad_filter=vad_filter)
 
     def load_model(self, model_path: str):
         return load_whisper_model(model_path)

@@ -415,7 +415,7 @@ def _get_batched_whisper_pipeline(model):
     return pipeline
 
 
-def transcribe_audio_with_model(model, audio_path, *, language="auto", task="transcribe", use_batched: bool = True):
+def transcribe_audio_with_model(model, audio_path, *, language="auto", task="transcribe", use_batched: bool = True, vad_filter: bool = True):
     if not os.path.exists(audio_path):
         raise FileNotFoundError(f"Audio not found at {audio_path}")
 
@@ -423,7 +423,7 @@ def transcribe_audio_with_model(model, audio_path, *, language="auto", task="tra
     transcribe_kwargs = {
         "language": normalized_language,
         "task": task,
-        "vad_filter": True,
+        "vad_filter": vad_filter,
         "beam_size": 5,
         "word_timestamps": True,
     }
@@ -484,6 +484,7 @@ def transcribe_audio_with_model(model, audio_path, *, language="auto", task="tra
                     "start": float(word.start),
                     "end": float(word.end),
                     "text": str(word.word or "").strip(),
+                    "probability": float(getattr(word, "probability", 0.0) or 0.0),
                 }
                 for word in (segment.words or [])
                 if getattr(word, "start", None) is not None
@@ -496,7 +497,7 @@ def transcribe_audio_with_model(model, audio_path, *, language="auto", task="tra
     ]
 
 
-def transcribe_audio(audio_path, model_path, whisper_path=None, language="auto", task="transcribe"):
+def transcribe_audio(audio_path, model_path, whisper_path=None, language="auto", task="transcribe", *, vad_filter=True):
     """
     Transcribes audio using faster-whisper while keeping the old compatibility API.
 
@@ -513,7 +514,10 @@ def transcribe_audio(audio_path, model_path, whisper_path=None, language="auto",
     model_name = _resolve_model_name(model_path)
     model = load_whisper_model(model_path)
     try:
-        return transcribe_audio_with_model(model, audio_path, language=language, task=task)
+        return transcribe_audio_with_model(
+            model, audio_path, language=language, task=task,
+            vad_filter=vad_filter, use_batched=vad_filter,
+        )
     except RuntimeError as exc:
         message = str(exc)
         if "cublas64_12.dll" in message or "cannot be loaded" in message:
@@ -526,7 +530,7 @@ def transcribe_audio(audio_path, model_path, whisper_path=None, language="auto",
                 cpu_kwargs["download_root"] = _faster_whisper_cache_dir()
             from faster_whisper import WhisperModel
             cpu_model = WhisperModel(model_name, **cpu_kwargs)
-            return transcribe_audio_with_model(cpu_model, audio_path, language=language, task=task)
+            return transcribe_audio_with_model(cpu_model, audio_path, language=language, task=task, vad_filter=vad_filter)
         raise
 
 if __name__ == "__main__":

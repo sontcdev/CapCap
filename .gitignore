@@ -44,3 +44,41 @@ recent_projects.json
 *.spec
 dist_installer/
 installer/*.exe
+
+# Local media, exports and benchmark data
+/input/
+/outputs/
+/scratch/**
+!/scratch/**/
+!/scratch/**/*.py
+/logs/
+/.cache/
+*.log
+*.tmp
+*.part
+*.sqlite*
+*.db
+tts_cache_manifest.json
+
+# Model weights and inference artifacts
+*.pt
+*.pth
+*.onnx
+*.onnx.data
+*.safetensors
+*.ckpt
+*.bin
+*.engine
+
+# Local recordings and renders
+*.mkv
+*.mov
+*.avi
+*.webm
+*.wav
+*.flac
+*.m4a
+*.aac
+*.mp3
+!/assets/**/*.mp3
+!/assets/**/*.wav

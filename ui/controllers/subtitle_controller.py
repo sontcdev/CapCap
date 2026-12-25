@@ -116,7 +116,13 @@ class SubtitleController:
             out_path = os.path.join(out_folder, file_basename + "_original.srt")
             from subtitle_builder import generate_srt
 
-            generate_srt(segments, out_path)
+            if not generate_srt(segments, out_path, max_gap_ms=0.0):
+                self.gui.update_project_step("transcribe", "failed")
+                self.gui.show_error("Transcription Failed", "Could not save the original SRT.", out_path)
+                self.gui._pipeline_fail("Failed to save original SRT.")
+                return
+            with open(out_path, encoding="utf-8") as handle:
+                self.gui.transcript_text.setPlainText(handle.read())
             self.gui.last_original_srt_path = out_path
             self.gui.processed_artifacts["srt_original"] = out_path
             self.gui.persist_transcription_project_data(segments, out_path)
@@ -143,13 +149,27 @@ class SubtitleController:
         if existing is not None and existing.isRunning():
             self.gui.log("[Translation] A translation request is already running.")
             return
-        srt_source = self.gui.transcript_text.toPlainText()
+        use_memora = (os.getenv("OPENAI_PROVIDER") or "").strip().lower() == "memora"
+        original_path = getattr(self.gui, "last_original_srt_path", "") if use_memora else ""
+        if original_path:
+            try:
+                with open(original_path, encoding="utf-8-sig") as handle:
+                    srt_source = handle.read()
+                if not srt_source.strip():
+                    raise ValueError("The original SRT is empty.")
+            except (OSError, ValueError) as exc:
+                self.gui.show_error("Translation Failed", "Could not read the original SRT.", f"{original_path}\n{exc}")
+                self.gui._pipeline_fail("Could not read the original SRT.")
+                return
+            self.gui.log(f"[Translation] Using original SRT: {original_path}")
+        else:
+            srt_source = self.gui.transcript_text.toPlainText()
         if not srt_source or not srt_source.strip():
             QMessageBox.warning(self.gui, "Error", "No transcription available to translate!")
             return
 
         state = self.gui.ensure_current_project()
-        translation_signature = self.gui.build_current_translation_signature()
+        translation_signature = self.gui.build_current_translation_signature(srt_content=srt_source)
         if state and translation_signature:
             cached_signature = str(state.settings.get("translation_signature", "") or "").strip()
             cached_translation_path = str(state.artifacts.get("translation_final", "") or "").strip()
@@ -179,6 +199,8 @@ class SubtitleController:
                     self.gui.log("[Translation] Re-translate confirmed by user; bypassing cache.")
                 else:
                     self.gui.log("[Translation] Reused existing translation result.")
+                    if getattr(self.gui, "_pipeline_active", False):
+                        self.gui._pipeline_advance("translation")
                     return
 
         model_path = None
@@ -216,25 +238,52 @@ class SubtitleController:
         self.gui.translated_text.setText(translated_srt)
         self.gui.apply_edited_translation(show_message=False, force_apply=True)
 
-        video_path = self.gui.video_path_edit.text()
-        if video_path:
-            file_basename = os.path.splitext(os.path.basename(video_path))[0]
-            out_folder = self.gui.get_project_temp_dir("subtitle")
-            os.makedirs(out_folder, exist_ok=True)
-            out_path = os.path.join(out_folder, file_basename + "_vi.srt")
-            with open(out_path, "w", encoding="utf-8") as handle:
-                handle.write(translated_srt)
-            self.gui.last_translated_srt_path = out_path
-            self.gui.processed_artifacts["srt_translated"] = out_path
-            self.gui.persist_translation_project_data(self.gui.current_translated_segments, out_path)
-            message = f"Process complete! Subtitle saved and loaded for preview:\n{out_path}"
+        video_path = self.gui.video_path_edit.text().strip()
+        file_basename = os.path.splitext(os.path.basename(video_path))[0] if video_path else "subtitle"
+        out_folder = self.gui.get_project_temp_dir("subtitle")
+        os.makedirs(out_folder, exist_ok=True)
+        out_path = os.path.join(out_folder, file_basename + "_vi.srt")
+        with open(out_path, "w", encoding="utf-8") as handle:
+            handle.write(translated_srt)
+        self.gui.last_translated_srt_path = out_path
+        self.gui.processed_artifacts["srt_translated"] = out_path
+        self.gui.persist_translation_project_data(self.gui.current_translated_segments, out_path)
+
+        # Co-located save: save alongside the source original transcript or video file
+        orig_path = str(
+            getattr(self.gui, "last_original_srt_path", "")
+            or getattr(self.gui, "last_imported_original_srt", "")
+            or ""
+        ).strip()
+        co_located_path = ""
+        if orig_path and os.path.exists(orig_path):
+            orig_dir = os.path.dirname(orig_path)
+            orig_base = os.path.splitext(os.path.basename(orig_path))[0]
+            if orig_base.endswith("_original"):
+                orig_base = orig_base[:-9]
+            co_located_path = os.path.join(orig_dir, f"{orig_base}_vi.srt")
+        elif video_path and os.path.exists(video_path):
+            v_dir = os.path.dirname(video_path)
+            v_base = os.path.splitext(os.path.basename(video_path))[0]
+            co_located_path = os.path.join(v_dir, f"{v_base}_vi.srt")
+
+        if co_located_path:
+            try:
+                with open(co_located_path, "w", encoding="utf-8") as handle:
+                    handle.write(translated_srt)
+                self.gui.log(f"[Translation] Co-located subtitle saved: {co_located_path}")
+            except Exception as exc:
+                self.gui.log(f"[Translation] Could not write co-located subtitle: {exc}")
+
+        is_pipeline = bool(getattr(self.gui, "_pipeline_active", False))
+        if not is_pipeline:
+            display_path = co_located_path or out_path
+            message = f"Process complete! Subtitle saved and loaded for preview:\n{display_path}"
             if fallback_notice:
                 message = "Translation completed using Google Translate (AI Provider unavailable).\n\n" + message
             QMessageBox.information(self.gui, "Finished", message)
         else:
-            self.gui.persist_translation_project_data(self.gui.current_translated_segments)
-            message = "Translation completed using Google Translate (AI Provider unavailable)." if fallback_notice else "Translation complete!"
-            QMessageBox.information(self.gui, "Finished", message)
+            self.gui.log(f"[Pipeline] Translation completed: {co_located_path or out_path}")
 
         if fallback_notice:
             self.gui.log(f"[Translation] {fallback_notice}")

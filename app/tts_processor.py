@@ -1,15 +1,18 @@
 import asyncio
 import hashlib
 import json
+import math
 import os
 import re
 import subprocess
+import tempfile
 import threading
 import time
 import wave
 from pathlib import Path
 
 from dotenv import load_dotenv
+from english_tts import APPROVED_WORDS, KNOWN_PHRASES, transliterate_english
 from runtime_paths import app_path, bin_path, models_path, temp_path, subprocess_text_kwargs
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 ENV_PATH = os.path.join(os.path.dirname(BASE_DIR), ".env")
@@ -19,6 +22,8 @@ if os.path.exists(ENV_PATH):
 
 _PIPER_VOICE_CACHE = {}
 _PIPER_VOICE_CACHE_LOCK = threading.Lock()
+_VIENEU_MODEL = None
+_VIENEU_MODEL_LOCK = threading.Lock()
 _VIETNAMESE_NORMALIZER = None
 _VIETNAMESE_NORMALIZER_DATA_DIR = ""
 _VIETNAMESE_NORMALIZER_CACHE = {}
@@ -80,7 +85,7 @@ def _canonical_normalizer_dictionary(dictionary) -> dict:
 def normalizer_dictionary_fingerprint(dictionary=None) -> str:
     """Return a stable cache key for a project's pronunciation dictionary."""
     payload = json.dumps(
-        _canonical_normalizer_dictionary(dictionary),
+        ["piper-english-v2", _canonical_normalizer_dictionary(dictionary)],
         ensure_ascii=False,
         sort_keys=True,
         separators=(",", ":"),
@@ -101,8 +106,33 @@ def _build_vietnamese_normalizer(dictionary) -> object:
     """Build a normalizer from bundled data plus project overrides."""
     from vietnormalizer.normalizer import VietnameseNormalizer
 
-    normalizer = VietnameseNormalizer()
     canonical = _canonical_normalizer_dictionary(dictionary)
+    overrides = {row["key"] for rows in canonical.values() for row in rows}
+    phrases = {
+        phrase: value for phrase, value in KNOWN_PHRASES.items()
+        if not overrides.intersection(re.findall(r"[a-z]+", phrase) + [phrase])
+    }
+    phrases.update(
+        (row["key"], row["value"])
+        for row in canonical["non_vietnamese_words"]
+        if re.search(r"[\s-]", row["key"])
+    )
+    phrase_pattern = (
+        re.compile(r"(?<!\w)(?:" + "|".join(map(re.escape, sorted(phrases, key=len, reverse=True))) + r")(?!\w)", re.IGNORECASE)
+        if phrases else None
+    )
+
+    class PiperVietnameseNormalizer(VietnameseNormalizer):
+        def normalize(self, text, *args, **kwargs):
+            if phrase_pattern:
+                text = phrase_pattern.sub(lambda match: phrases[match.group().lower()], text)
+            return super().normalize(text, *args, **kwargs)
+
+        def _apply_transliteration(self, text: str) -> str:
+            return transliterate_english(text)
+
+    normalizer = PiperVietnameseNormalizer()
+    normalizer.non_vietnamese_map.update(APPROVED_WORDS)
     for row in canonical["acronyms"]:
         normalizer.acronym_map[row["key"]] = row["value"]
     for row in canonical["non_vietnamese_words"]:
@@ -527,6 +557,42 @@ def edge_tts_to_wav_16k_mono(
     return wav_path
 
 
+def vieneu_tts_to_wav_16k_mono(*, text, wav_path, voice, speed, tmp_dir, on_progress):
+    global _VIENEU_MODEL
+    speed = _speed_to_float(speed)
+    if not math.isfinite(speed) or speed < 0.5:
+        raise ValueError("VieNeu speed must be at least 0.5.")
+    output = Path(wav_path)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    scratch = Path(tmp_dir or temp_path())
+    scratch.mkdir(parents=True, exist_ok=True)
+    with (
+        tempfile.TemporaryDirectory(dir=scratch) as work_dir,
+        tempfile.TemporaryDirectory(dir=output.parent) as output_dir,
+    ):
+        source = str(Path(work_dir) / "native.wav")
+        converted = str(Path(output_dir) / "converted.wav")
+        with _VIENEU_MODEL_LOCK:
+            if _VIENEU_MODEL is None:
+                if on_progress:
+                    on_progress("Loading VieNeu Turbo (CPU)...")
+                from vieneu import Vieneu
+
+                _VIENEU_MODEL = Vieneu(mode="v3turbo", device="cpu")
+            normalized = normalize_text_for_tts(text, provider="vieneu")
+            _VIENEU_MODEL.save(_VIENEU_MODEL.infer(normalized, voice=voice), source)
+        command = [_ffmpeg_path(), "-v", "error", "-i", source]
+        if speed != 1.0:
+            command.extend(["-af", f"atempo={speed}"])
+        command.extend(["-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", converted])
+        result = subprocess.run(command, capture_output=True, **subprocess_text_kwargs())
+        if result.returncode:
+            raise RuntimeError(f"VieNeu WAV conversion failed: {result.stderr}")
+        _validate_generated_wav(converted)
+        os.replace(converted, output)
+    return wav_path
+
+
 def preload_tts_voice(voice: str, on_progress: callable = None) -> bool:
     catalog_path = _voice_catalog_path()
     with open(catalog_path, "r", encoding="utf-8") as f:
@@ -641,6 +707,11 @@ def synthesize_text_to_wav_16k_mono(
             rate=edge_rate,
             tmp_dir=tmp_dir,
         )
+    elif provider == "vieneu":
+        return vieneu_tts_to_wav_16k_mono(
+            text=text, wav_path=wav_path, voice=provider_voice, speed=speed,
+            tmp_dir=tmp_dir, on_progress=on_progress,
+        )
     else:
-        raise ValueError(f"Unsupported TTS provider: {provider}. Only 'piper' and 'edge' are supported.")
+        raise ValueError(f"Unsupported TTS provider: {provider}")
 

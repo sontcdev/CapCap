@@ -1141,6 +1141,8 @@ class VideoTranslatorGUI(QMainWindow):
             return entry_id
         if provider == "edge":
             return f"edge:{provider_voice or 'vi-VN-HoaiMyNeural'}"
+        if provider == "vieneu":
+            return f"vieneu:{entry_id}"
         return ""
 
     def _voice_provider_label(self, provider: str) -> str:
@@ -1149,6 +1151,8 @@ class VideoTranslatorGUI(QMainWindow):
             return "Local"
         if provider_key == "edge":
             return "Edge"
+        if provider_key == "vieneu":
+            return "VieNeu"
         return str(provider or "Other").strip().title() or "Other"
 
     def _current_voice_tier(self) -> str:
@@ -1257,7 +1261,7 @@ class VideoTranslatorGUI(QMainWindow):
 
     def _resolve_active_voice_name(self, *, persist_new_clone: bool = False) -> str:
         free_value = str(self.free_voice_combo.currentData() or "").strip() if hasattr(self, "free_voice_combo") else ""
-        if free_value and free_value.startswith("edge:"):
+        if free_value.startswith(("edge:", "vieneu:")):
             return free_value
         if free_value and free_value in getattr(self, "voice_catalog_map", {}):
             return free_value
@@ -1657,7 +1661,7 @@ class VideoTranslatorGUI(QMainWindow):
             if not entry.get("enabled", True):
                 continue
             provider = str(entry.get("provider", "")).strip().lower()
-            if provider not in {"piper", "edge"}:
+            if provider not in {"piper", "edge", "vieneu"}:
                 continue
             entry_language = str(entry.get("language", "")).strip().lower().split("-", 1)[0]
             if entry_language and entry_language != target_language:
@@ -2484,7 +2488,7 @@ class VideoTranslatorGUI(QMainWindow):
 
         if include_voice and not is_remote_profile():
             voice_name = self.get_active_voice_name()
-            if voice_name and not str(voice_name).startswith("edge:") and not str(voice_name).startswith("f5:"):
+            if voice_name and not str(voice_name).startswith(("edge:", "f5:", "vieneu:")):
                 resource_id = f"voice:{voice_name}"
                 if not service.is_resource_installed(resource_id):
                     voice_label = voice_name
@@ -4342,7 +4346,7 @@ class VideoTranslatorGUI(QMainWindow):
             state.set_setting("translation_signature", signature)
             self.project_service.save_project(state)
 
-    def build_current_translation_signature(self, source_segments=None):
+    def build_current_translation_signature(self, source_segments=None, *, srt_content=None):
         base_segments = list(source_segments or self.current_segments or [])
         if not base_segments:
             transcript_text = self.transcript_text.toPlainText().strip() if hasattr(self, "transcript_text") else ""
@@ -4357,6 +4361,7 @@ class VideoTranslatorGUI(QMainWindow):
             enable_polish=self.is_ai_polish_enabled(),
             optimize_subtitles=False,
             style_instruction=self.get_ai_style_instruction(),
+            srt_content=self.transcript_text.toPlainText() if srt_content is None else srt_content,
         )
 
     def build_current_voice_signature(self, segments=None, background_path=""):
@@ -5511,7 +5516,7 @@ class VideoTranslatorGUI(QMainWindow):
         # bypasses the AI branch.  Keeping the legacy checkbox fallback makes
         # older embedded UI layouts harmless.
         provider = str(os.getenv("OPENAI_PROVIDER") or "google").strip().lower()
-        if provider in {"gemini", "google_ai_studio", "openai", "ollama"}:
+        if provider in {"gemini", "google_ai_studio", "openai", "ollama", "memora"}:
             return True
         legacy_checkbox = getattr(self, "translator_ai_cb", None)
         return bool(legacy_checkbox and legacy_checkbox.isChecked())
@@ -5717,6 +5722,7 @@ class VideoTranslatorGUI(QMainWindow):
             "google": "Google Translate",
             "gemini": "Google AI Studio",
             "google_ai_studio": "Google AI Studio",
+            "memora": "Memora",
             "openai": "OpenAI",
             "ollama": "Ollama",
         }
@@ -5785,6 +5791,8 @@ class VideoTranslatorGUI(QMainWindow):
         # Translation remains repeatable, like TTS: users often adjust the
         # provider, prompt, or source subtitles and need to run it again
         # without transcribing the video a second time.
+        if hasattr(self, "_generate_import_original_srt_action"):
+            self._generate_import_original_srt_action.setEnabled(not self._pipeline_active)
         if hasattr(self, "_generate_transcript_action"):
             self._generate_transcript_action.setEnabled(has_video and not transcript and not self._pipeline_active)
         if hasattr(self, "_generate_translate_action"):
@@ -12363,34 +12371,55 @@ class VideoTranslatorGUI(QMainWindow):
             handle.write(srt_text)
         QMessageBox.information(self, "Saved", f"Translated subtitle exported to:\n\n{file_path}")
 
-    def import_original_srt(self):
-        file_path, _ = QFileDialog.getOpenFileName(
-            self,
-            "Import Original Subtitle",
-            self.srt_output_folder_edit.text().strip() or self.workspace_root,
-            "Subtitle Files (*.srt)",
-        )
+    def import_original_srt(self, file_path=None, show_message=True) -> bool:
         if not file_path:
-            return
+            default_dir = ""
+            video_path = self.video_path_edit.text().strip()
+            if video_path and os.path.exists(video_path):
+                v_dir = os.path.dirname(video_path)
+                v_base = os.path.splitext(os.path.basename(video_path))[0]
+                cand1 = os.path.join(v_dir, f"{v_base}_original.srt")
+                cand2 = os.path.join(v_dir, f"{v_base}.srt")
+                if os.path.exists(cand1):
+                    default_dir = cand1
+                elif os.path.exists(cand2):
+                    default_dir = cand2
+                else:
+                    default_dir = v_dir
+            if not default_dir:
+                default_dir = self.srt_output_folder_edit.text().strip() or self.workspace_root
+
+            file_path, _ = QFileDialog.getOpenFileName(
+                self,
+                "Import Original Subtitle",
+                default_dir,
+                "Subtitle Files (*.srt *.vtt *.txt);;All Files (*)",
+            )
+        if not file_path:
+            return False
 
         try:
             with open(file_path, "r", encoding="utf-8-sig") as handle:
                 srt_text = handle.read().strip()
-        except Exception as exc:
-            self.show_error("Import Failed", "Could not read the selected subtitle file.", str(exc))
-            return
+        except Exception:
+            try:
+                with open(file_path, "r", encoding="utf-8") as handle:
+                    srt_text = handle.read().strip()
+            except Exception as exc:
+                self.show_error("Import Failed", "Could not read the selected subtitle file.", str(exc))
+                return False
 
         if not srt_text:
             QMessageBox.warning(self, "Import Failed", "The selected subtitle file is empty.")
-            return
+            return False
 
         imported_segments = self.parse_srt_to_segments(srt_text)
         if not imported_segments:
             QMessageBox.warning(self, "Import Failed", "The selected file could not be parsed as a valid SRT subtitle.")
-            return
+            return False
 
         self.current_segments = imported_segments
-        self.transcript_text.setText(srt_text)
+        self.transcript_text.setPlainText(srt_text)
         self.last_original_srt_path = file_path
         self.persist_transcription_project_data(imported_segments, srt_path=file_path)
         state = self.ensure_current_project()
@@ -12405,34 +12434,51 @@ class VideoTranslatorGUI(QMainWindow):
             self.timeline.set_segments(self.current_segments)
             self.schedule_timeline_visual_refresh(waveform=True, thumbnails=True)
         self.log(f"[Import] Original subtitle loaded: {file_path} ({len(imported_segments)} segments)")
-        QMessageBox.information(self, "Import Success", f"Loaded {len(imported_segments)} segments from original subtitle.")
+        if show_message and not getattr(self, "_pipeline_active", False):
+            QMessageBox.information(self, "Import Success", f"Loaded {len(imported_segments)} segments from original subtitle.")
         self.refresh_ui_state()
+        return True
 
-    def import_translated_srt(self):
-        file_path, _ = QFileDialog.getOpenFileName(
-            self,
-            "Import Translated Subtitle",
-            self.srt_output_folder_edit.text().strip() or self.workspace_root,
-            "Subtitle Files (*.srt)",
-        )
+    def import_translated_srt(self, file_path=None, show_message=True) -> bool:
         if not file_path:
-            return
+            default_dir = ""
+            video_path = self.video_path_edit.text().strip()
+            if video_path and os.path.exists(video_path):
+                v_dir = os.path.dirname(video_path)
+                v_base = os.path.splitext(os.path.basename(video_path))[0]
+                cand = os.path.join(v_dir, f"{v_base}_vi.srt")
+                default_dir = cand if os.path.exists(cand) else v_dir
+            if not default_dir:
+                default_dir = self.srt_output_folder_edit.text().strip() or self.workspace_root
+
+            file_path, _ = QFileDialog.getOpenFileName(
+                self,
+                "Import Translated Subtitle",
+                default_dir,
+                "Subtitle Files (*.srt *.vtt *.txt);;All Files (*)",
+            )
+        if not file_path:
+            return False
 
         try:
             with open(file_path, "r", encoding="utf-8-sig") as handle:
                 srt_text = handle.read().strip()
-        except Exception as exc:
-            self.show_error("Import Failed", "Could not read the selected subtitle file.", str(exc))
-            return
+        except Exception:
+            try:
+                with open(file_path, "r", encoding="utf-8") as handle:
+                    srt_text = handle.read().strip()
+            except Exception as exc:
+                self.show_error("Import Failed", "Could not read the selected subtitle file.", str(exc))
+                return False
 
         if not srt_text:
             QMessageBox.warning(self, "Import Failed", "The selected subtitle file is empty.")
-            return
+            return False
 
         imported_segments = self.parse_srt_to_segments(srt_text)
         if not imported_segments:
             QMessageBox.warning(self, "Import Failed", "The selected file could not be parsed as a valid SRT subtitle.")
-            return
+            return False
 
         # An SRT only stores text/timestamps. Keep diarization metadata from
         # the current translated transcript first (manual speaker corrections
@@ -12469,84 +12515,33 @@ class VideoTranslatorGUI(QMainWindow):
                     speaker = str(best.get("speaker", "") or "").strip()
                     if speaker:
                         imported["speaker"] = speaker
-        if self.keep_timeline_cb.isChecked() and base_segments and len(base_segments) == len(imported_segments):
-            merged_segments = []
-            for idx, base in enumerate(base_segments):
-                merged = dict(imported_segments[idx])
-                merged["start"] = float(base.get("start", 0.0))
-                merged["end"] = float(base.get("end", 0.0))
-                merged["words"] = list(base.get("words", []))
-                if base.get("speaker"):
-                    merged["speaker"] = str(base.get("speaker", "") or "")
-                if "manual_highlights" in imported_segments[idx]:
-                    merged["manual_highlights"] = imported_segments[idx]["manual_highlights"]
-                elif base.get("manual_highlights"):
-                    merged["manual_highlights"] = list(base.get("manual_highlights", []))
-                merged_segments.append(merged)
-            imported_segments = merged_segments
-            srt_text = self.format_to_srt(imported_segments)
-
-        self.translated_text.setText(srt_text)
-        self.apply_edited_translation(show_message=False, force_apply=True)
-        # ``apply_edited_translation`` rebuilds dictionaries from SRT (which
-        # has no speaker field). Re-apply the metadata-bearing imported list
-        # after that conversion so the speaker assignments survive both the
-        # editor update and the timeline rebuild.
-        if imported_segments and self.current_translated_segments:
-            if len(imported_segments) == len(self.current_translated_segments):
-                for idx, imported in enumerate(imported_segments):
-                    speaker = str(imported.get("speaker", "") or "").strip()
-                    if speaker:
-                        self.current_translated_segments[idx]["speaker"] = speaker
-            else:
-                for target in self.current_translated_segments:
-                    try:
-                        start = float(target.get("start", 0.0))
-                        end = float(target.get("end", start))
-                    except (TypeError, ValueError):
-                        continue
-                    best = None
-                    best_score = -1.0
-                    midpoint = (start + end) / 2.0
-                    for imported in imported_segments:
-                        speaker = str(imported.get("speaker", "") or "").strip()
-                        if not speaker:
-                            continue
-                        try:
-                            imported_start = float(imported.get("start", 0.0))
-                            imported_end = float(imported.get("end", imported_start))
-                        except (TypeError, ValueError):
-                            continue
-                        overlap = max(0.0, min(end, imported_end) - max(start, imported_start))
-                        distance = abs(midpoint - ((imported_start + imported_end) / 2.0))
-                        score = overlap * 1000.0 - distance
-                        if score > best_score:
-                            best_score = score
-                            best = imported
-                    if best is not None:
-                        target["speaker"] = str(best.get("speaker", "") or "").strip()
-            self.current_translated_segment_models = self._dict_segments_to_models(
-                self.current_translated_segments,
-                translated=True,
-            )
-            self.apply_segments_to_timeline()
+        # Import the file timeline directly. The editor's keep-timeline setting
+        # applies when editing the text of an existing subtitle track.
+        self.translated_text.setPlainText(srt_text)
+        self.current_translated_segments = imported_segments
+        self.current_translated_segment_models = self._dict_segments_to_models(
+            imported_segments, translated=True
+        )
+        self.apply_segments_to_timeline()
+        self.refresh_auto_keyword_highlights()
+        self.sync_segment_editor_rows()
+        self.schedule_auto_frame_preview()
         self.last_translated_srt_path = file_path
         self.processed_artifacts["srt_translated"] = file_path
         self.persist_translation_project_data(self.current_translated_segments, file_path)
-        # Rebuild speaker UI/colors after replacing the translated cues.  The
-        # imported SRT itself cannot contain speaker metadata, so the merge
-        # above is the source of truth for these project-only fields.
         self.refresh_detected_speakers_section()
         self._refresh_speaker_subtitle_colors_if_needed()
         self._invalidate_original_audio_mute_cache(
             refresh=self._mute_original_during_transcript_enabled()
         )
         self.refresh_ui_state()
-        QMessageBox.information(
-            self,
-            "Imported",
-            "Translated subtitle loaded. You can now run Generate Voice / TTS.\n\n" + file_path,
-        )
+        if show_message and not getattr(self, "_pipeline_active", False):
+            QMessageBox.information(
+                self,
+                "Imported",
+                "Translated subtitle loaded. You can now run Generate Voice / TTS.\n\n" + file_path,
+            )
+        return True
 
     def download_original_script(self):
         script_text = self.transcript_text.toPlainText().strip()
@@ -13228,8 +13223,8 @@ class VideoTranslatorGUI(QMainWindow):
         self.extract_btn.setEnabled(v_ok)
         self.vocal_sep_btn.setEnabled(a_ok)
         if hasattr(self, "voice_timing_sync_combo") and hasattr(self, "voice_speed_spin"):
-            mode = self.voice_timing_sync_combo.currentText().strip().lower()
-            self.voice_speed_spin.setEnabled(mode != "off")
+            timing_mode = self.voice_timing_sync_combo.currentText().strip().lower()
+            self.voice_speed_spin.setEnabled(timing_mode != "off")
         self.transcribe_btn.setEnabled(v_ok if self.get_transcription_engine() == "ocr" else a_ok)
         self.translate_btn.setEnabled(bool(self.transcript_text.toPlainText().strip()))
         self.apply_translated_btn.setEnabled(translation_ready and has_translated_text)
@@ -13448,15 +13443,19 @@ class VideoTranslatorGUI(QMainWindow):
             # The parent menu renders the Step-by-Step / Full Pipeline
             # submenu titles, so it needs its own width—not just the child
             # popup menus.
-            menu.setMinimumWidth(220)
+            menu.setMinimumWidth(240)
             step_menu = menu.addMenu("Step-by-Step")
             step_menu.setObjectName("generateStepMenu")
-            step_menu.setMinimumWidth(220)
+            step_menu.setMinimumWidth(240)
+            import_transcript_action = QAction("Import Transcript File…", step_menu)
+            import_transcript_action.triggered.connect(self.import_original_srt)
+            step_menu.addAction(import_transcript_action)
             transcript_action = QAction("Run to Transcript", step_menu)
             transcript_action.triggered.connect(lambda: self.run_pipeline_to_stage("transcript"))
+            step_menu.addAction(transcript_action)
             translate_menu = step_menu.addMenu("Run to Translate")
             translate_menu.setObjectName("generateStepMenu")
-            translate_menu.setMinimumWidth(220)
+            translate_menu.setMinimumWidth(240)
             translate_action = QAction("Auto Translate", translate_menu)
             translate_action.triggered.connect(lambda: self.run_pipeline_to_stage("translate"))
             import_translation_action = QAction("Import Translated File…", translate_menu)
@@ -13464,23 +13463,24 @@ class VideoTranslatorGUI(QMainWindow):
             translate_menu.addActions([translate_action, import_translation_action])
             tts_menu = step_menu.addMenu("Generate Voice / TTS")
             tts_menu.setObjectName("generateStepMenu")
-            tts_menu.setMinimumWidth(220)
+            tts_menu.setMinimumWidth(240)
             tts_action = QAction("TTS", tts_menu)
             tts_action.triggered.connect(lambda: self.run_pipeline_to_stage("tts"))
             tts_skip_action = QAction("Skip", tts_menu)
             tts_skip_action.triggered.connect(self.skip_tts_stage)
             tts_menu.addActions([tts_action, tts_skip_action])
-            step_menu.insertAction(translate_menu.menuAction(), transcript_action)
+            step_menu.addAction(translate_menu.menuAction())
             step_menu.addAction(tts_menu.menuAction())
             full_menu = menu.addMenu("Full Pipeline")
             full_menu.setObjectName("generateStepMenu")
-            full_menu.setMinimumWidth(220)
-            full_action = QAction("Run full pipeline", full_menu)
+            full_menu.setMinimumWidth(280)
+            full_action = QAction("Run Full Pipeline (Transcript -> Translate -> TTS)", full_menu)
             full_action.triggered.connect(self.run_all_pipeline)
             full_menu.addAction(full_action)
             btn.setMenu(menu)
             btn.setPopupMode(QToolButton.InstantPopup)
             btn.setText("Generate")
+            self._generate_import_original_srt_action = import_transcript_action
             self._generate_transcript_action = transcript_action
             self._generate_translate_action = translate_action
             self._generate_import_translated_srt_action = import_translation_action
@@ -13493,7 +13493,8 @@ class VideoTranslatorGUI(QMainWindow):
         if mime_data.hasUrls():
             for url in mime_data.urls():
                 local_path = url.toLocalFile()
-                if local_path and os.path.splitext(local_path)[1].lower() in {".mp4", ".mkv", ".avi", ".mov"}:
+                ext = os.path.splitext(local_path)[1].lower() if local_path else ""
+                if ext in {".mp4", ".mkv", ".avi", ".mov", ".srt"}:
                     event.acceptProposedAction()
                     return
         event.ignore()
@@ -13505,7 +13506,10 @@ class VideoTranslatorGUI(QMainWindow):
             return
         for url in mime_data.urls():
             local_path = url.toLocalFile()
-            if local_path and os.path.splitext(local_path)[1].lower() in {".mp4", ".mkv", ".avi", ".mov"}:
+            if not local_path:
+                continue
+            ext = os.path.splitext(local_path)[1].lower()
+            if ext in {".mp4", ".mkv", ".avi", ".mov"}:
                 self.ensure_media_backend_ready()
                 self.video_path_edit.setText(local_path)
                 self.media_player.setSource(QUrl.fromLocalFile(local_path))
@@ -13520,10 +13524,28 @@ class VideoTranslatorGUI(QMainWindow):
                 self.current_project_state = self.ensure_current_project()
                 self._allow_post_pipeline_preview_assets = False
                 self.load_project_context(self.current_project_state)
+                # Auto-detect co-located original SRT if exists
+                v_dir = os.path.dirname(local_path)
+                base = os.path.splitext(os.path.basename(local_path))[0]
+                for candidate in (f"{base}_original.srt", f"{base}.srt", "original.srt"):
+                    c_path = os.path.join(v_dir, candidate)
+                    if os.path.isfile(c_path):
+                        if not self.current_segments:
+                            self.import_original_srt(file_path=c_path, show_message=False)
+                            self.log(f"[Media] Auto-detected original transcript: {candidate}")
+                        break
                 self.media_player.pause()
                 self.media_player.setPosition(0)
                 self.refresh_ui_state()
                 self.sync_live_subtitle_preview()
+                event.acceptProposedAction()
+                return
+            elif ext == ".srt":
+                base_name = os.path.basename(local_path).lower()
+                if base_name.endswith("_vi.srt") or "_translated" in base_name:
+                    self.import_translated_srt(file_path=local_path, show_message=True)
+                else:
+                    self.import_original_srt(file_path=local_path, show_message=True)
                 event.acceptProposedAction()
                 return
         event.ignore()
@@ -13955,11 +13977,12 @@ class VideoTranslatorGUI(QMainWindow):
         provider_combo.addItem("Google Translate (free, no key)", "google")
         provider_combo.addItem("Google AI Studio", "google_ai_studio")
         provider_combo.addItem("OpenAI", "openai")
+        provider_combo.addItem("Memora", "memora")
         provider_combo.addItem("Ollama (Local)", "ollama")
         current_provider = (os.getenv("OPENAI_PROVIDER") or "google").strip().lower()
         if current_provider == "gemini":
             current_provider = "google_ai_studio"
-        if current_provider not in {"google", "google_ai_studio", "openai", "ollama"}:
+        if current_provider not in {"google", "google_ai_studio", "openai", "ollama", "memora"}:
             current_provider = "google"
         idx = provider_combo.findData(current_provider)
         if idx >= 0:
@@ -13969,6 +13992,12 @@ class VideoTranslatorGUI(QMainWindow):
         layout.addLayout(provider_layout)
 
         def _provider_values(provider):
+            if provider == "memora":
+                return (
+                    os.getenv("MEMORA_API_KEY", ""),
+                    os.getenv("MEMORA_MODEL") or "muse-chat/gemini-3.8-flash-high",
+                    os.getenv("MEMORA_BASE_URL") or "https://translate.memora.io.vn/v1",
+                )
             if provider == "google_ai_studio":
                 legacy = str(os.getenv("OPENAI_PROVIDER") or "").strip().lower() == "gemini"
                 return (
@@ -14029,7 +14058,7 @@ class VideoTranslatorGUI(QMainWindow):
             is_openai = p == "openai"
             is_ollama = p == "ollama"
             is_google = p == "google"
-            _toggle_visible(key_section_widget, is_google_ai_studio or is_openai)
+            _toggle_visible(key_section_widget, is_google_ai_studio or is_openai or p == "memora")
             _toggle_visible(base_url_label, not remote_mode and is_ai)
             _toggle_visible(base_url_edit, not remote_mode and is_ai)
             _toggle_visible(test_btn, not remote_mode and is_ai)
@@ -14050,6 +14079,13 @@ class VideoTranslatorGUI(QMainWindow):
                 if not model_edit.text().strip():
                     model_edit.setText("gemini-2.5-flash")
                 provider_hint.setText("Use a Google AI Studio Gemini API key: https://aistudio.google.com/apikey")
+            elif p == "memora":
+                model_label.setText("AI Model:")
+                key, model, base_url = _provider_values(p)
+                key_edit.setText(key)
+                model_edit.setText(model)
+                base_url_edit.setText(base_url)
+                provider_hint.setText("Translates to Vietnamese and preserves source SRT timestamps.")
             elif is_openai:
                 model_label.setText("AI Model:")
                 key, model, base_url = _provider_values(p)
@@ -14250,6 +14286,15 @@ class VideoTranslatorGUI(QMainWindow):
                     "GOOGLE_AI_STUDIO_API_KEY": new_key,
                     "GOOGLE_AI_STUDIO_MODEL": new_model or "gemini-2.5-flash",
                     "GOOGLE_AI_STUDIO_BASE_URL": new_base_url or "https://generativelanguage.googleapis.com/v1beta/openai/",
+                }
+            elif new_provider == "memora":
+                _, default_model, default_url = _provider_values("memora")
+                updates = {
+                    "AI_POLISHER_PROVIDER": "memora",
+                    "OPENAI_PROVIDER": "memora",
+                    "MEMORA_API_KEY": new_key,
+                    "MEMORA_MODEL": new_model or default_model,
+                    "MEMORA_BASE_URL": new_base_url or default_url,
                 }
             elif new_provider == "ollama":
                 updates = {
@@ -15003,14 +15048,13 @@ class VideoTranslatorGUI(QMainWindow):
     def run_all_pipeline(self):
         mode = self.get_output_mode_key()
         include_voice = mode in ("voice", "both")
-        is_ocr = self.get_transcription_engine() == "ocr"
         if not self.ensure_required_resources(
             "Generate",
-            include_whisper=not is_ocr,
+            include_whisper=False,
             include_voice=include_voice,
-            include_audio_separation=self.get_audio_handling_mode() == "clean" and mode in ("voice", "both"),
-            include_ocr=is_ocr,
-            validate_pipeline_runtime=True,
+            include_audio_separation=False,
+            include_ocr=False,
+            validate_pipeline_runtime=False,
         ):
             return
         self.pipeline_controller.run_all_pipeline(target_stage="full")

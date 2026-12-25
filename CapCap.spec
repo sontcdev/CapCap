@@ -7,9 +7,10 @@ import faster_whisper
 import rapidocr
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
-project_root = Path(r"D:\CodingTime\CapCap")
+project_root = Path(SPECPATH).resolve()
 ui_root = project_root / "ui"
 app_root = project_root / "app"
+pyannote_root = Path(os.environ.get("CAPCAP_BUILD_PYANNOTE_DIR") or project_root / "models" / "pyannote").resolve()
 
 datas = [
     (str(project_root / "assets"), "assets"),
@@ -26,9 +27,9 @@ datas = [
     # models; PiperVoice receives this config explicitly at runtime.
     (str(project_root / "models" / "piper" / "config.json"), "models/piper"),
     (str(project_root / "models" / "piper" / "voices.json"), "models/piper"),
-    (str(project_root / "models" / "pyannote" / "model.int8.onnx"), "models/pyannote"),
-    (str(project_root / "models" / "pyannote" / "3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx"), "models/pyannote"),
-    (str(project_root / "models" / "pyannote" / "LICENSE"), "models/pyannote"),
+    (str(pyannote_root / "model.int8.onnx"), "models/pyannote"),
+    (str(pyannote_root / "3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx"), "models/pyannote"),
+    (str(pyannote_root / "LICENSE"), "models/pyannote"),
     # Ship one ready-to-use offline transcription engine. Keep only the
     # quantized model and vocabulary; test audio, caches, and export docs stay
     # out of the installer and Whisper/OCR remain optional downloads.

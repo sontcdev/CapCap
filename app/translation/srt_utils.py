@@ -1,10 +1,19 @@
 import re
 
+from .errors import TranslationValidationError
 
-def parse_srt(srt_text: str) -> list[dict]:
+
+_SRT_TIMING = re.compile(r"(\d{2,}:[0-5]\d:[0-5]\d,\d{3}) --> (\d{2,}:[0-5]\d:[0-5]\d,\d{3})")
+
+
+def parse_srt(srt_text: str, *, preserve_headers: bool = False) -> list[dict]:
     segments = []
     if not srt_text or not srt_text.strip():
         return segments
+
+    if preserve_headers:
+        srt_text = srt_text.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+        return _parse_srt_with_headers(srt_text)
 
     blocks = [b.strip() for b in srt_text.strip().split("\n\n") if b.strip()]
     for block in blocks:
@@ -25,10 +34,28 @@ def parse_srt(srt_text: str) -> list[dict]:
     return segments
 
 
+def _parse_srt_with_headers(srt_text: str) -> list[dict]:
+    segments = []
+    for position, block in enumerate(re.split(r"\n[ \t]*\n+", srt_text.strip()), 1):
+        index, _, remainder = block.partition("\n")
+        timing, _, text = remainder.partition("\n")
+        match = _SRT_TIMING.fullmatch(timing)
+        if not index.isascii() or not index.isdecimal() or not match or not text.strip():
+            raise TranslationValidationError(f"Invalid SRT cue at position {position}.")
+        start, end = map(_to_seconds, match.groups())
+        if end <= start:
+            raise TranslationValidationError(f"Invalid timestamp range in SRT cue {index}.")
+        segments.append({"start": start, "end": end, "text": text.strip(), "srt_header": (index, timing)})
+    return segments
+
+
 def to_srt(segments: list[dict], max_gap_ms: float = 100.0) -> str:
     lines = []
     max_gap_s = max_gap_ms / 1000.0
     for idx, seg in enumerate(segments, 1):
+        if "srt_header" in seg:
+            lines.extend((*seg["srt_header"], (seg.get("text") or "").strip(), ""))
+            continue
         lines.append(str(idx))
         end_time = seg['end']
         
@@ -50,6 +77,7 @@ def clone_with_texts(segments: list[dict], texts: list[str], provider: str, poli
     for seg, text in zip(segments, texts):
         cloned.append(
             {
+                **({"srt_header": seg["srt_header"]} if "srt_header" in seg else {}),
                 "start": seg["start"],
                 "end": seg["end"],
                 "text": (text or "").strip(),
@@ -91,8 +119,16 @@ def validate_texts(texts: list[str], expected_len: int) -> bool:
     return all(isinstance(text, str) and text.strip() for text in texts)
 
 
-def parse_numbered_line_items(raw: str) -> list[tuple[int, str]]:
+def parse_numbered_line_items(raw: str, *, strict: bool = False) -> list[tuple[int, str]]:
     """Parse numbered model output while retaining the original cue IDs."""
+    if strict:
+        items = []
+        for line in raw.strip().splitlines():
+            match = re.fullmatch(r"([0-9]+)\.\s+(\S.*)", line.strip())
+            if not match:
+                raise TranslationValidationError("Expected one numbered translation per line.")
+            items.append((int(match[1]), match[2]))
+        return items
     # Strip Gemma chain-of-thought tags
     cleaned = re.sub(r"<thought>.*?</thought>", "", raw, flags=re.DOTALL | re.IGNORECASE)
     cleaned = re.sub(r"</?think>", "", cleaned, flags=re.IGNORECASE)

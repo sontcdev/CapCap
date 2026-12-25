@@ -471,10 +471,10 @@ def transcribe_video_ocr(video_path, *, region="bottom", fps=None, ocr_engine=No
 
     start_seconds = max(0.0, float(start_seconds or 0.0))
     end_seconds = min(float(duration or 0.0), float(end_seconds)) if end_seconds is not None and duration else end_seconds
-    frame_interval = 1.0 / fps
     cap = _open_video(video_path)
     video_fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
     frame_step = max(1, round(video_fps / fps))
+    frame_interval = frame_step / video_fps
     total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) or 0
     # Include the initial frame at 0 and the final partial sampling interval.
     total_steps = (total_frames + frame_step - 1) // frame_step if total_frames else 0
@@ -499,11 +499,12 @@ def transcribe_video_ocr(video_path, *, region="bottom", fps=None, ocr_engine=No
         skip_count = 0
         unchanged_skip_count = 0
         blank_skip_count = 0
-        step = max(0, int(start_seconds * fps))
+        start_frame = int(start_seconds * video_fps)
+        step = 0
         sampled_count = 0
 
         while True:
-            frame_idx = step * frame_step
+            frame_idx = start_frame + step * frame_step
             decode_started = time.perf_counter()
             cap.set(cv2.CAP_PROP_POS_FRAMES, frame_idx)
             ret, img = cap.read()
@@ -568,7 +569,7 @@ def transcribe_video_ocr(video_path, *, region="bottom", fps=None, ocr_engine=No
                 combined = " ".join(seg_text_lines).strip()
                 if combined:
                     segments.append({"start": seg_start, "end": end_ts, "text": combined, "words": []})
-            seg_start = 0.0 if step == 1 else timestamp - frame_interval * 0.5
+            seg_start = max(start_seconds, timestamp - frame_interval * 0.5)
             seg_text_lines = texts
             prev_texts = texts
             profiling["temporal"] += time.perf_counter() - temporal_started

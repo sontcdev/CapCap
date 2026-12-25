@@ -250,6 +250,17 @@ if __name__ == "__main__":
             window.current_project_state = window.ensure_current_project()
             window.load_project_context(window.current_project_state)
 
+            if not window.current_segments and os.path.isfile(video_path):
+                v_dir = os.path.dirname(os.path.abspath(video_path))
+                base = os.path.splitext(os.path.basename(video_path))[0]
+                for candidate in (f"{base}_original.srt", f"{base}.srt", "original.srt"):
+                    c_path = os.path.join(v_dir, candidate)
+                    if os.path.isfile(c_path):
+                        if hasattr(window, "import_original_srt"):
+                            window.import_original_srt(file_path=c_path, show_message=False)
+                            window.log(f"[Media] Auto-detected original transcript: {candidate}")
+                        break
+
             if hasattr(window, "timeline") and hasattr(window.timeline, "set_video_source"):
                 try:
                     dur = window.media_player.duration() / 1000.0

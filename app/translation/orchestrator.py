@@ -44,6 +44,8 @@ class TranslationOrchestrator:
 
         if enable_polish:
             provider_type, polisher = self._resolve_ai_provider()
+            if provider_type == "memora" and not polisher.is_configured():
+                return TranslationResult(success=False, errors=["Set MEMORA_API_KEY in .env or CapCap Settings."], stage="translation")
             if polisher.is_configured():
                 try:
                     mode_label = self._describe_ai_provider(provider_type)
@@ -68,7 +70,8 @@ class TranslationOrchestrator:
 
                     print(f"[AI Translation] Success: completed via {', '.join(providers_used) or 'AI'}")
                     final_segments = clone_with_texts(segments, translated_texts, provider=provider_type, polished=True)
-                    final_segments = self.condense_segments_for_timeline(final_segments)
+                    if provider_type != "memora":
+                        final_segments = self.condense_segments_for_timeline(final_segments)
                     return TranslationResult(
                         success=True,
                         segments=final_segments,
@@ -78,6 +81,8 @@ class TranslationOrchestrator:
                         used_fallback=bool(warnings),
                     )
                 except Exception as exc:
+                    if provider_type == "memora":
+                        return TranslationResult(success=False, errors=[str(exc)], stage="translation")
                     if isinstance(exc, AIBatchTranslationError):
                         msg = "AI batch translation failed. Falling back to Google Translate."
                     else:
@@ -220,7 +225,11 @@ class TranslationOrchestrator:
         return condensed
 
     def translate_srt(self, srt_content: str, **kwargs) -> TranslationResult:
-        segments = parse_srt(srt_content)
+        strict = kwargs.get("enable_polish", True) and self._resolve_ai_provider()[0] == "memora"
+        try:
+            segments = parse_srt(srt_content, preserve_headers=strict)
+        except TranslationValidationError as exc:
+            return TranslationResult(success=False, errors=[str(exc)], stage="input")
         return self.translate_segments(segments=segments, **kwargs)
 
     def result_to_srt(self, result: TranslationResult) -> str:
@@ -250,6 +259,7 @@ class TranslationOrchestrator:
             provider_type = "google_ai_studio"
         definitions = {
             "google_ai_studio": ("Google AI Studio", "GOOGLE_AI_STUDIO", "https://generativelanguage.googleapis.com/v1beta/openai/", "gemini-3.7-flash"),
+            "memora": ("Memora", "MEMORA", "https://translate.memora.io.vn/v1", "muse-chat/gemini-3.8-flash-high"),
             "openai": ("OpenAI", "OPENAI", "https://api.openai.com/v1/", "gpt-4o-mini"),
             "ollama": ("Ollama", "OPENAI", "http://localhost:11434/v1", "gemma4:31b-cloud"),
         }
@@ -267,7 +277,7 @@ class TranslationOrchestrator:
         )
 
     def _describe_ai_provider(self, provider_type: str) -> str:
-        names = {"google_ai_studio": "Google AI Studio", "openai": "OpenAI", "ollama": "Ollama"}
+        names = {"google_ai_studio": "Google AI Studio", "openai": "OpenAI", "ollama": "Ollama", "memora": "Memora"}
         return f"{names.get(provider_type, 'AI')} ({getattr(self._resolve_ai_provider()[1], 'model_name', '')})"
 
     def _run_ai_batches(

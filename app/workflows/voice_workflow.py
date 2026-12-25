@@ -1312,7 +1312,7 @@ class VoiceWorkflow:
                     cache_hits += len(pending_indices_by_key.get(warm_key, []))
                 except Exception:
                     pass
-            elif pending_providers == {"edge"}:
+            elif pending_providers in ({"edge"}, {"vieneu"}):
                 worker_count = 1
             else:
                 worker_count = max(1, min(self.MAX_TTS_WORKERS, len(pending_jobs)))

@@ -1,13 +1,16 @@
+import math
+
 from core.models import coerce_segments
 
 def format_timestamp(seconds):
     """
     Converts seconds to SRT timestamp format: HH:MM:SS,mmm
     """
-    hrs = int(seconds // 3600)
-    mins = int((seconds % 3600) // 60)
-    secs = int(seconds % 60)
-    msecs = int((seconds - int(seconds)) * 1000)
+    # Keep truncation while correcting floating-point error at exact millisecond boundaries.
+    total_ms = math.floor(math.nextafter(seconds * 1000, math.inf))
+    total_seconds, msecs = divmod(total_ms, 1000)
+    hrs, remainder = divmod(total_seconds, 3600)
+    mins, secs = divmod(remainder, 60)
     return f"{hrs:02d}:{mins:02d}:{secs:02d},{msecs:03d}"
 
 def generate_srt(segments, output_path, max_gap_ms=100.0):
