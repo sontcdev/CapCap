@@ -44,9 +44,12 @@ CapCap is actively being developed, with new features and improvements added ove
 
 ## 🛠️ Run from Source
 
+The `pre-commit` hook blocks files over 50 MiB. For an existing clone, run `git config --local core.hooksPath .githooks` in CapCap. If you use Git LFS or custom hooks, integrate this check into your existing hooks before changing the hook path.
+
 ```bash
-git clone https://github.com/notepower2k1/CapCap.git
+git clone https://github.com/sontcdev/CapCap.git
 cd CapCap
+git config --local core.hooksPath .githooks
 
 python -m venv venv
 venv\Scripts\activate

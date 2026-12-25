@@ -1,0 +1,8 @@
+#!/bin/sh
+# Reject staged blobs larger than 50 MiB, including files added with -f.
+set -e
+tree=$(git write-tree)
+files=$(git diff-tree --no-commit-id -r --no-renames --diff-filter=AMT --raw --no-abbrev HEAD "$tree")
+printf '%s\n' "$files" | awk 'NF {print $4, substr($0,index($0,"\t")+1)}' |
+git cat-file --batch-check='%(objecttype) %(objectsize) %(rest)' |
+awk '$1=="blob" && $2>52428800 {print "File exceeds 50 MiB:", $0 > "/dev/stderr"; bad=1} END {exit bad}'

@@ -44,9 +44,12 @@ CapCap vẫn đang được phát triển tích cực, với nhiều tính năng
 
 ## 🛠️ Chạy từ mã nguồn
 
+Hook `pre-commit` chặn file trên 50 MiB. Nếu đã clone, chạy `git config --local core.hooksPath .githooks` trong thư mục CapCap. Nếu đang dùng Git LFS hoặc hook riêng, hãy tích hợp kiểm tra này vào hook hiện có trước khi đổi đường dẫn.
+
 ```bash
-git clone https://github.com/notepower2k1/CapCap.git
+git clone https://github.com/sontcdev/CapCap.git
 cd CapCap
+git config --local core.hooksPath .githooks
 
 python -m venv venv
 venv\Scripts\activate
